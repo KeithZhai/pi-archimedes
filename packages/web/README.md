@@ -45,7 +45,7 @@ Requests use SpecStream's fast search tier and return up to 20 results per query
 
 [TinySearch](https://docs.tinyfish.ai/tinysearch) from TinyFish is never picked by the automatic chain, even when its key is set. Set `tinyfishApiKey` / `TINYFISH_API_KEY`, then use `provider: "tinyfish"` on a `web_search` call, or set `"defaultProvider": "tinyfish"` under `archimedes.web`. Without a key, `defaultProvider` falls back to the automatic chain.
 
-TinySearch has no result-count parameter: one page comes back and is cut to `numResults` (at most 10). No location or language is sent, so results use TinySearch's default of US/English. `domainFilter` is also sent to TinySearch as `include_domains`. Each request carries an `X-TF-Client-Name: pi-archimedes` header, a fixed string with no user or machine data, so TinyFish can tell this integration's traffic apart.
+TinySearch has no result-count parameter: one page comes back and is cut to `numResults` (at most 10). No location or language is sent, so results use TinySearch's default of US/English. `domainFilter` is also sent to TinySearch as `include_domains` (up to 1000 characters of domains; past that, only the local filter applies). Each request carries an `X-TF-Client-Name: pi-archimedes` header, a fixed string with no user or machine data, so TinyFish can tell this integration's traffic apart.
 
 ## Features
 
