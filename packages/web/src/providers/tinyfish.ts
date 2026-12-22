@@ -7,8 +7,15 @@ import type { SearchProvider } from './types.js';
 const SEARCH_URL = 'https://api.search.tinyfish.ai';
 const MAX_RESULTS = 10;
 const MAX_QUERY_CHARS = 2000;
+const MAX_DOMAINS_CHARS = 1000;
+const MAX_ERROR_CHARS = 500;
 // Lets TinyFish tell this integration's traffic apart.
 const CLIENT_NAME = 'pi-archimedes';
+
+function readKey(config: { tinyfishApiKey?: unknown }): string | undefined {
+  const raw = config.tinyfishApiKey ?? process.env.TINYFISH_API_KEY;
+  return typeof raw === 'string' ? raw.trim() || undefined : undefined;
+}
 
 /**
  * Opt-in only: picked by `provider: "tinyfish"` or `defaultProvider`, never
@@ -18,15 +25,18 @@ const CLIENT_NAME = 'pi-archimedes';
 export const TinyFishProvider: SearchProvider = {
   id: 'tinyfish',
   name: 'TinyFish',
-  isAvailable: (config) => !!(config.tinyfishApiKey || process.env.TINYFISH_API_KEY),
+  isAvailable: (config) => !!readKey(config),
   search: async (query, options, config) => {
-    const apiKey = (config.tinyfishApiKey ?? process.env.TINYFISH_API_KEY)?.trim();
+    const apiKey = readKey(config);
     if (!apiKey) throw new Error('TinyFish API Key not configured');
     // Refuse a malformed key here so no error message can carry it.
     if (!/^[!-~]+$/.test(apiKey)) throw new Error('TinyFish API Key contains invalid characters');
 
     const numResults = Math.min(Math.max(options.numResults ?? 5, 1), MAX_RESULTS);
     const params = new URLSearchParams({ query: query.slice(0, MAX_QUERY_CHARS) });
+    // Filter server-side too, or the local cut leaves the post-filter nothing.
+    const domains = options.domainFilter?.join(',');
+    if (domains && domains.length <= MAX_DOMAINS_CHARS) params.set('include_domains', domains);
     const response = await safeFetch(
       `${SEARCH_URL}?${params}`,
       {
@@ -36,7 +46,8 @@ export const TinyFishProvider: SearchProvider = {
           'Accept': 'application/json'
         }
       },
-      { proxy: options.proxy, signal: options.signal },
+      // X-API-Key survives a cross-origin redirect in safeFetch.
+      { proxy: options.proxy, signal: options.signal, maxRedirects: 0 },
     );
 
     if (!response.ok) {
@@ -47,7 +58,7 @@ export const TinyFishProvider: SearchProvider = {
         const body = await response.json();
         if (typeof body?.error?.message === 'string' && body.error.message) message = body.error.message;
       } catch {}
-      throw new Error(`[tinyfish] error: ${response.status} ${message}`);
+      throw new Error(`[tinyfish] error: ${response.status} ${message.slice(0, MAX_ERROR_CHARS)}`);
     }
 
     const data = await response.json();

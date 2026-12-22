@@ -37,6 +37,36 @@ describe('TinyFishProvider', () => {
     const headers = init!.headers as Record<string, string>;
     expect(headers['X-API-Key']).toBe('k');
     expect(headers['X-TF-Client-Name']).toBe('pi-archimedes');
+    expect(spy.mock.calls[0]![2]?.maxRedirects).toBe(0);
+  });
+
+  it('passes domainFilter as include_domains', async () => {
+    const spy = vi.spyOn(fetchModule, 'safeFetch').mockResolvedValue(ok(page(0)));
+
+    await TinyFishProvider.search('q', { domainFilter: ['github.com', 'docs.rs'] }, { tinyfishApiKey: 'k' });
+
+    expect(new URL(spy.mock.calls[0]![0]).searchParams.get('include_domains')).toBe('github.com,docs.rs');
+  });
+
+  it('treats a blank or non-string key as no key', async () => {
+    vi.stubEnv('TINYFISH_API_KEY', '');
+    expect(TinyFishProvider.isAvailable({ tinyfishApiKey: '   ' })).toBe(false);
+    expect(TinyFishProvider.isAvailable({ tinyfishApiKey: 12345 as any })).toBe(false);
+    await expect(TinyFishProvider.search('q', {}, { tinyfishApiKey: 12345 as any })).rejects.toThrow(
+      'TinyFish API Key not configured',
+    );
+  });
+
+  it('caps the vendor error message at 500 characters', async () => {
+    vi.spyOn(fetchModule, 'safeFetch').mockResolvedValue({
+      ok: false,
+      status: 400,
+      statusText: 'Bad Request',
+      json: async () => ({ error: { code: 'X', message: 'm'.repeat(5000) } }),
+    } as any);
+
+    const err = await TinyFishProvider.search('q', {}, { tinyfishApiKey: 'k' }).catch((e) => e);
+    expect(err.message).toBe(`[tinyfish] error: 400 ${'m'.repeat(500)}`);
   });
 
   it('cuts results to numResults, clamped to 1..10', async () => {
