@@ -69,12 +69,39 @@ describe('TinyFishProvider', () => {
     expect(err.message).toBe(`[tinyfish] error: 400 ${'m'.repeat(500)}`);
   });
 
+  it('filters locally before the result cap when the domain list is too long', async () => {
+    const domains = Array.from({ length: 200 }, (_, i) => `domain-${i}.example`);
+    const spy = vi.spyOn(fetchModule, 'safeFetch').mockResolvedValue(ok({
+      results: [
+        { url: 'https://other.example/result', title: 'not matching' },
+        { url: 'https://docs.domain-199.example/result', title: 'matching' },
+      ],
+    }));
+
+    const results = await TinyFishProvider.search('q', { numResults: 1, domainFilter: domains }, { tinyfishApiKey: 'k' });
+
+    expect(new URL(spy.mock.calls[0]![0]).searchParams.has('include_domains')).toBe(false);
+    expect(results).toEqual([
+      { url: 'https://docs.domain-199.example/result', title: 'matching', snippet: '' },
+    ]);
+  });
+
   it('cuts results to numResults, clamped to 1..10', async () => {
     vi.spyOn(fetchModule, 'safeFetch').mockResolvedValue(ok(page(10)));
 
     expect(await TinyFishProvider.search('q', { numResults: 3 }, { tinyfishApiKey: 'k' })).toHaveLength(3);
     expect(await TinyFishProvider.search('q', { numResults: 100 }, { tinyfishApiKey: 'k' })).toHaveLength(10);
     expect(await TinyFishProvider.search('q', { numResults: 0 }, { tinyfishApiKey: 'k' })).toHaveLength(1);
+  });
+
+  it('cuts the query to 2000 characters without splitting a code point', async () => {
+    const spy = vi.spyOn(fetchModule, 'safeFetch').mockResolvedValue(ok(page(0)));
+
+    await TinyFishProvider.search('x'.repeat(1999) + '😀', {}, { tinyfishApiKey: 'k' });
+
+    const query = new URL(spy.mock.calls[0]![0]).searchParams.get('query')!;
+    expect(query).toBe('x'.repeat(1999));
+    expect(query).not.toContain('\uFFFD');
   });
 
   it('cuts the query to 2000 characters', async () => {
@@ -103,6 +130,20 @@ describe('TinyFishProvider', () => {
     ]);
   });
 
+  it('redacts an echoed API key from a vendor error', async () => {
+    vi.spyOn(fetchModule, 'safeFetch').mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      json: async () => ({ error: { message: `Invalid key test-key; retry with test-key` } }),
+    } as any);
+
+    const error = await TinyFishProvider.search('q', {}, { tinyfishApiKey: 'test-key' }).catch((e) => e);
+
+    expect(error.message).toBe('[tinyfish] error: 401 Invalid key [redacted]; retry with [redacted]');
+    expect(error.message).not.toContain('test-key');
+  });
+
   it('surfaces the error message from a non-OK response', async () => {
     vi.spyOn(fetchModule, 'safeFetch').mockResolvedValue({
       ok: false,
@@ -111,7 +152,7 @@ describe('TinyFishProvider', () => {
       json: async () => ({ error: { code: 'INVALID_API_KEY', message: 'Invalid or expired API key' } }),
     } as any);
 
-    await expect(TinyFishProvider.search('q', {}, { tinyfishApiKey: 'k' })).rejects.toThrow(
+    await expect(TinyFishProvider.search('q', {}, { tinyfishApiKey: 'test-key' })).rejects.toThrow(
       '[tinyfish] error: 401 Invalid or expired API key',
     );
   });

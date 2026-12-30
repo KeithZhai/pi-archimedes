@@ -9,12 +9,38 @@ const MAX_RESULTS = 10;
 const MAX_QUERY_CHARS = 2000;
 const MAX_DOMAINS_CHARS = 1000;
 const MAX_ERROR_CHARS = 500;
+const REDACTED_KEY = '[redacted]';
 // Lets TinyFish tell this integration's traffic apart.
 const CLIENT_NAME = 'pi-archimedes';
 
 function readKey(config: { tinyfishApiKey?: unknown }): string | undefined {
   const raw = config.tinyfishApiKey ?? process.env.TINYFISH_API_KEY;
   return typeof raw === 'string' ? raw.trim() || undefined : undefined;
+}
+
+/** Keep a vendor response from echoing the credential into tool output. */
+function safeErrorMessage(message: string, apiKey: string): string {
+  const redacted = message.split(apiKey).join(REDACTED_KEY);
+  return redacted.slice(0, MAX_ERROR_CHARS);
+}
+
+function truncateQuery(query: string): string {
+  if (query.length <= MAX_QUERY_CHARS) return query;
+  let cut = MAX_QUERY_CHARS;
+  // `slice` counts UTF-16 code units; back off a high surrogate so URL encoding
+  // cannot turn the truncated query into U+FFFD.
+  const last = query.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return query.slice(0, cut);
+}
+
+function matchesDomain(url: string, domains: readonly string[]): boolean {
+  try {
+    const hostname = new URL(url).hostname;
+    return domains.some((domain) => hostname === domain || hostname.endsWith('.' + domain));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -33,10 +59,11 @@ export const TinyFishProvider: SearchProvider = {
     if (!/^[!-~]+$/.test(apiKey)) throw new Error('TinyFish API Key contains invalid characters');
 
     const numResults = Math.min(Math.max(options.numResults ?? 5, 1), MAX_RESULTS);
-    const params = new URLSearchParams({ query: query.slice(0, MAX_QUERY_CHARS) });
+    const params = new URLSearchParams({ query: truncateQuery(query) });
     // Filter server-side too, or the local cut leaves the post-filter nothing.
     const domains = options.domainFilter?.join(',');
-    if (domains && domains.length <= MAX_DOMAINS_CHARS) params.set('include_domains', domains);
+    const useServerSideFilter = !!domains && domains.length <= MAX_DOMAINS_CHARS;
+    if (useServerSideFilter) params.set('include_domains', domains);
     const response = await safeFetch(
       `${SEARCH_URL}?${params}`,
       {
@@ -58,12 +85,18 @@ export const TinyFishProvider: SearchProvider = {
         const body = await response.json();
         if (typeof body?.error?.message === 'string' && body.error.message) message = body.error.message;
       } catch {}
-      throw new Error(`[tinyfish] error: ${response.status} ${message.slice(0, MAX_ERROR_CHARS)}`);
+      throw new Error(`[tinyfish] error: ${response.status} ${safeErrorMessage(message, apiKey)}`);
     }
 
     const data = await response.json();
-    return (Array.isArray(data?.results) ? data.results : [])
-      .filter((r: any) => typeof r?.url === 'string' && r.url)
+    const results = (Array.isArray(data?.results) ? data.results : [])
+      .filter((r: any) => typeof r?.url === 'string' && r.url);
+    // When the server-side filter was omitted, apply the registry's matching
+    // semantics before the cap so later matching hits are not discarded.
+    const filtered = !useServerSideFilter && options.domainFilter?.length
+      ? results.filter((r: any) => matchesDomain(r.url, options.domainFilter!))
+      : results;
+    return filtered
       .slice(0, numResults)
       .map((r: any) => ({
         url: r.url,
